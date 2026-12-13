@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "代码库记忆",
+    "description": "为仓库建立本地符号索引：目录地图、符号搜索、按符号读函数体、引用影响面、git 变更视图，并可导出可增量更新的 AGENTS.md 摘要。用本地缓存代替每轮重复 grep/glob。",
+    "detail": "docs/DETAIL.md"
+  }
+}
