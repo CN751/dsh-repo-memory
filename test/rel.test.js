@@ -28,8 +28,11 @@ test('findRel returns a matching entry for ambiguous suffix and case variants', 
   const files = ['src/a.js', 'test/a.js'];
   const hit = findRel(files, 'a.js');
   assert.ok(files.includes(hit));
-  assert.equal(findRel(files, 'SRC/A.JS'), process.platform === 'win32' ? 'src/a.js' : 'src/a.js');
+  // Case-insensitive matching is a Windows filesystem accommodation; on
+  // case-sensitive platforms a different letter case is a different path.
+  assert.equal(findRel(files, 'SRC/A.JS'), process.platform === 'win32' ? 'src/a.js' : null);
   assert.equal(findRel(files, 'src\\A.js'), process.platform === 'win32' ? 'src/a.js' : null);
+  assert.equal(findRel(files, 'A.JS'), process.platform === 'win32' ? 'src/a.js' : null);
 });
 
 test('relInPrefix matches the directory itself and its children only', () => {
