@@ -59,3 +59,22 @@ test('cache file is versioned json', async () => {
   assert.equal(data.version, CACHE_VERSION)
   assert.ok(Array.isArray(data.files))
 })
+test('a cache written by an older version is discarded and Unicode symbols are re-extracted', async () => {
+  const root = fixture()
+  fs.writeFileSync(path.join(root, 'src', 'cjk.ts'), 'export function 处理数据() {}\nexport class 用户服务 {}\n')
+  await buildIndex(root)
+  // Simulate a v0.4 index: version 3, with the Unicode file cached as an empty record.
+  const file = cachePath(root)
+  const stale = JSON.parse(fs.readFileSync(file, 'utf8'))
+  stale.version = 3
+  for (const entry of stale.files) {
+    if (entry.rel === 'src/cjk.ts') entry.symbols = []
+  }
+  fs.writeFileSync(file, JSON.stringify(stale))
+  const rebuilt = await buildIndex(root)
+  assert.equal(rebuilt.version, CACHE_VERSION)
+  assert.notEqual(rebuilt.version, 3)
+  assert.equal(rebuilt.stats.parsed, rebuilt.stats.files)
+  const cjk = rebuilt.files.find((f) => f.rel === 'src/cjk.ts')
+  assert.deepEqual(cjk.symbols.map((s) => s.name).sort(), ['处理数据', '用户服务'].sort())
+})

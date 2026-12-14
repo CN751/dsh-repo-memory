@@ -14,8 +14,9 @@ All notable changes to `dsh-repo-memory` are recorded here. Versions follow [sem
 ### Changed
 
 - Runtime dependency `@deepseek-ai/schemastery` (the schema library ships with DSH) for declaring `Config`; the plugin still has no build step and makes no network requests.
+- Index cache version bumped from 3 to 4: indexes built by earlier versions are discarded and rebuilt once, so files with Unicode identifiers are re-extracted instead of keeping their old empty symbol lists.
 - Locale descriptions, README and `docs/DETAIL.md` document the configuration fields and the exact scope of Unicode support.
-- Tests: 132 passing (was 121).
+- Tests: 133 passing (was 121), including a regression test that a version-3 cache is discarded and Unicode identifiers are re-extracted.
 
 ## [0.4.1] — 2026-12-14
 

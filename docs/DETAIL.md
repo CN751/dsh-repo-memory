@@ -167,7 +167,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "root": "/abs/path/to/repo",
   "builtAt": "2026-12-13T11:30:00.000Z",
   "stats": {
@@ -203,7 +203,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 - **重新解析**：`mtime` 或 `size` 任一变化即重读。没有内容哈希，因此「大小与 mtime 都被保留的内容修改」不会被发现；需要强制重建可调用 `buildIndex(root, { force: true })`（工具层未暴露 `force`）。
 - **删除文件**：新清单里不存在即从索引消失，不会留下孤儿记录。
 - **截断变化**：每次构建都重新应用 `maxFiles` / `maxFileBytes`，缩小上限后旧的多余条目不会自动保留。
-- **版本升级**：`CACHE_VERSION` 变化会让旧缓存整体失效并重建。
+- **版本升级**：`CACHE_VERSION` 变化会让旧缓存整体失效并重建；当前为 4（v0.5.0 起用，因为 Unicode 标识符提取改变了缓存条目的含义，v0.4 及更早的缓存需要重建）。
 
 ## 边界与失败模式
 
