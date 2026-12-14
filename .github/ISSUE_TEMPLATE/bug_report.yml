@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in dsh-repo-memory gives a wrong or confusing result
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      content: |
+        Thanks for reporting. Please remove secrets and private code before pasting output.
+  - type: input
+    id: version
+    attributes:
+      label: Plugin version
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
+    id: dsh
+    attributes:
+      label: DSH version and OS
+      placeholder: "DSH 0.3.0-rc.1, Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The tool call (arguments only, no secrets), what you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A small repository layout or code sample that reproduces the problem, if possible.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues for the same problem.
+          required: true

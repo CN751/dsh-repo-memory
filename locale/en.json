@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Repo memory",
-    "description": "Builds a local index for a repository: outline the tree, search symbols, read a symbol body, trace references, map imports, flag cycles and layer violations, pick tests affected by a change, view git changes, and export a marker-safe AGENTS.md digest — instead of repeated grep/glob every turn.",
+    "description": "Builds a local index for a repository: outline the tree, search symbols, read a symbol body, trace references, map imports, flag cycles and layer violations, pick tests affected by a change, view git changes, and export a marker-safe AGENTS.md digest. Ignore directories, file-count and file-size limits are configurable; a local cache replaces repeated grep/glob every turn.",
     "detail": "docs/DETAIL.md"
   }
 }

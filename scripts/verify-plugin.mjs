@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apply } from '../index.js'
+import { apply, Config } from '../index.js'
 import { DIGEST_BEGIN, DIGEST_END } from '../lib/digest.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -18,6 +18,9 @@ const ctx = {
   workingDirectory: { ensure: async () => root },
   logger: { debug: () => {} },
 }
+
+assert.equal(Config({}).maxFiles, 20000, 'Config schema provides defaults')
+assert.deepEqual(Config({ extraIgnoreDirs: ['tmp'] }).extraIgnoreDirs, ['tmp'], 'Config keeps override values')
 
 await apply(ctx, { defineTool: (definition) => definition })
 assert.equal(registered.length, 8, 'eight tools registered')

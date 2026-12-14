@@ -1,6 +1,6 @@
 {
   "name": "dsh-repo-memory",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Codebase memory: a local symbol index so the agent can outline, search, read a symbol body, trace references and review git changes in a repository, plus an import graph, architecture guards, impacted-test selection, and a marker-safe AGENTS.md digest, without reading every file.",
   "keywords": [
     "dsh-plugin",
@@ -34,7 +34,11 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "ROADMAP.md"
   ],
   "dsh": {
     "bundle": {
@@ -49,6 +53,9 @@
     "check": "node --check index.js && node --check lib/walk.js && node --check lib/symbols.js && node --check lib/store.js && node --check lib/search.js && node --check lib/git.js && node --check lib/digest.js && node --check lib/body.js && node --check lib/imports.js && node --check lib/arch.js && node --check lib/tests.js && node --check lib/rel.js && node --check scripts/verify-plugin.mjs",
     "test": "node --test",
     "verify": "node scripts/verify-plugin.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.3.0-0 <0.4.0-0"

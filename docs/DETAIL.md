@@ -25,7 +25,7 @@ repo_digest ───┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index�
 
 | 层 | 文件 | 职责 | 依赖 |
 | --- | --- | --- | --- |
-| 工具注册 | `index.js` | 定义八个工具、解析仓库根、格式化文本输出；统一捕获异常并转成文本 | `@deepseek-ai/dsh-tools`、`node:fs`、`node:path`、`lib/rel.js` |
+| 工具注册 | `index.js` | 导出 `Config` schema、定义八个工具、解析仓库根、格式化文本输出；统一捕获异常并转成文本 | `@deepseek-ai/dsh-tools`、`@deepseek-ai/schemastery`、`node:fs`、`node:path`、`lib/rel.js`、`lib/walk.js`（默认常量） |
 | 路径 | `lib/rel.js` | `normalizeRel` 归一化、`findRel` 后缀/大小写匹配、`relInPrefix` 目录前缀判断 | 无 |
 | 收集 | `lib/walk.js` | 遍历目录、过滤扩展名/忽略目录/二进制、稳定截断 | `node:fs` |
 | 提取 | `lib/symbols.js` | 按语言用正则提取顶层符号 | 无 |
@@ -39,6 +39,19 @@ repo_digest ───┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index�
 | 摘要导出 | `lib/digest.js` | 生成 Markdown 布局与符号清单，校验输出路径，按标记合并 | `node:path` |
 
 `lib/search.js` 与 `lib/symbols.js` 是纯函数，`lib/store.js` 只依赖 `node:fs`，因此 `node:test` 不需要启动 DSH 运行时。
+
+## 配置
+
+`index.js` 导出 `Config = z.object({...})`（`@deepseek-ai/schemastery`；宿主自带同一套校验库，插件在 `dependencies` 里声明它，以便脱离宿主直接运行测试）：
+
+| 字段 | 默认 | 约束（`readConfig` 会再夹取一次） | 去向 |
+| --- | --- | --- | --- |
+| `maxFiles` | 20000 | 1–200000 | `getIndex(root, indexOptions)` → `collectFiles.maxFiles` |
+| `maxFileBytes` | 524288 | 1–67108864 | `collectFiles.maxFileBytes`（git 清单与回落到目录遍历两条路径一致） |
+| `respectGitignore` | `true` | 布尔 | `collectFiles.respectGitignore`；设为 `false` 时走目录遍历，只跳过忽略目录，不再读取 `.gitignore`/`.dshignore` |
+| `extraIgnoreDirs` | `[]` | 字符串数组，去空白后忽略大小写匹配目录名 | 追加到 `DEFAULT_IGNORE_DIRS` 后作为 `collectFiles.ignoreDirs` |
+
+`apply(ctx, deps)` 的第二参在真实宿主里是校验后的 config，在直接调用（测试、`scripts/verify-plugin.mjs`）里是注入对象（含 `defineTool`）；`readConfig(raw)` 对两者做同样的防御式归一，缺失或非法值回落默认值。`getIndex` 的 in-flight 键包含 `maxFiles`、`maxFileBytes`、`respectGitignore` 与 `ignoreDirs`，因此同一仓库用不同配置并发请求不会串结果；缓存文件仍按仓库路径哈希共享，旧条目只按当前 `rel` 清单复用，被新忽略规则排除的文件自然从索引里消失。
 
 ## 索引流水线
 
@@ -214,7 +227,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 | `impact` 超出 24MB 预算 | 剩余文件计入 `skipped`，结果标记 `truncated` |
 | `impact` 引用超过 `limit` | 排序后截断，`totalReferences` 保留真实总数 |
 | 非 UTF-8 源码 | 按 UTF-8 解码，符号名/行文本可能偏差 |
-| 非 ASCII 标识符（中文/日文名、`caféX`） | 识别符正则限 ASCII，纯中文名不入索引，重音名会被截断 |
+| 非 ASCII 标识符（中文/日文名、`caféX`） | JS/TS 与 Python 提取器支持 Unicode 标识符（JS/TS 用 `\p{ID_Start}`/`\p{ID_Continue}`，允许 `$`；Python 用 `\p{L}`/`\p{N}` 与 `_`，不含 `$`），`caféX` 完整保留；搜索、模糊匹配与引用扫描也按 Unicode 识别名称；其余语言提取器仍只识别 ASCII 标识符 |
 | 忽略文件里有无法编译的模式（如 `[z-a]`） | 跳过该条规则，其余规则照常生效，不中断扫描 |
 | `file` 只给裸文件名且多处匹配 | `findRel` 取最短路径，`repo_symbol` 额外输出 `file matched N paths` 列出候选 |
 | 符号提取漏判/误判 | 正则启发式的固有限制，不是索引损坏 |
@@ -230,7 +243,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 
 ## 测试
 
-`test/walk.test.js`、`test/symbols.test.js`、`test/store.test.js`、`test/search.test.js` 覆盖收集、提取、缓存复用与检索排序；`test/git.test.js` 用临时仓库验证 status/diff/改名/非仓库；`test/git-list.test.js` 验证 `git ls-files` 清单与嵌套 `.gitignore`；`test/body.test.js` 覆盖花括号/缩进函数体、默认参数对象字面量、上下文、截断与同名消歧；`test/digest.test.js` 覆盖 Markdown 结构、截断、输出路径校验与标记合并；`test/imports.test.js` 覆盖导入提取、说明符解析、图构建与找环；`test/arch.test.js` 覆盖入口/测试判定、fan-in 排行、孤儿、分层解析与渲染；`test/test-impact.test.js` 覆盖反向 BFS 选测试、失败输出解析与渲染；`test/imports-hardening.test.js` 覆盖多行 import、注释/字符串/正则、深链 Tarjan、自引用与说明符归一；`test/tests-hardening.test.js` 覆盖 BOM、失败行清洗、超时杀进程树与输出上限；`test/audit-regressions.test.js` 覆盖读失败不缓存、`maxFileBytes` 去重键、非法忽略规则、git 工作区二进制过滤、转义尾空格、正则字面量与同名文件候选。在插件目录内运行：
+`test/config.test.js` 覆盖 `Config` 默认值与覆盖、`maxFiles`/`maxFileBytes`/`extraIgnoreDirs`/`respectGitignore` 传入索引器；`test/walk.test.js`、`test/symbols.test.js`、`test/store.test.js`、`test/search.test.js` 覆盖收集、提取、缓存复用与检索排序；`test/git.test.js` 用临时仓库验证 status/diff/改名/非仓库；`test/git-list.test.js` 验证 `git ls-files` 清单与嵌套 `.gitignore`；`test/body.test.js` 覆盖花括号/缩进函数体、默认参数对象字面量、上下文、截断与同名消歧；`test/digest.test.js` 覆盖 Markdown 结构、截断、输出路径校验与标记合并；`test/imports.test.js` 覆盖导入提取、说明符解析、图构建与找环；`test/arch.test.js` 覆盖入口/测试判定、fan-in 排行、孤儿、分层解析与渲染；`test/test-impact.test.js` 覆盖反向 BFS 选测试、失败输出解析与渲染；`test/imports-hardening.test.js` 覆盖多行 import、注释/字符串/正则、深链 Tarjan、自引用与说明符归一；`test/tests-hardening.test.js` 覆盖 BOM、失败行清洗、超时杀进程树与输出上限；`test/audit-regressions.test.js` 覆盖读失败不缓存、`maxFileBytes` 去重键、非法忽略规则、git 工作区二进制过滤、转义尾空格、正则字面量与同名文件候选；`test/unicode.test.js` 覆盖 JS/TS 与 Python 的 Unicode 标识符提取、CJK/重音符号搜索、模糊匹配与引用扫描。在插件目录内运行：
 
 ```
 node --test

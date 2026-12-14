@@ -17,10 +17,31 @@ import { buildGraph, findCycles } from './lib/imports.js'
 import { graphSummary, topFanIn, findOrphans, layerViolations, parseLayers, renderImports, renderArch, isTestFile } from './lib/arch.js'
 import { impactedTests, detectTestCommand, runTests, renderTests } from './lib/tests.js'
 import { findRel, normalizeRel, relAlternatives } from './lib/rel.js'
+import { DEFAULT_MAX_FILES, DEFAULT_MAX_FILE_BYTES, DEFAULT_IGNORE_DIRS } from './lib/walk.js'
+import z from '@deepseek-ai/schemastery'
 
 export const inject = ['tools', 'workingDirectory']
 
-const MAX_SCAN_FILES = 20000
+export const Config = z.object({
+  maxFiles: z.number().default(DEFAULT_MAX_FILES).description('Maximum number of source files to index (1-200000).'),
+  maxFileBytes: z.number().default(DEFAULT_MAX_FILE_BYTES).description('Skip files larger than this many bytes (1-67108864).'),
+  respectGitignore: z.boolean().default(true).description('In a git repository, use git ls-files so nested .gitignore, .git/info/exclude and global excludes are honored. .dshignore still applies.'),
+  extraIgnoreDirs: z.array(z.string()).default([]).description('Extra directory names to skip during traversal, in addition to node_modules, dist, .git and the built-in list.'),
+})
+
+/** Read the row config defensively: apply() is also called directly in tests and in hosts without schema validation. */
+function readConfig(raw) {
+  const cfg = raw && typeof raw === 'object' ? raw : {}
+  const ignore = Array.isArray(cfg.extraIgnoreDirs)
+    ? cfg.extraIgnoreDirs.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim())
+    : []
+  return {
+    maxFiles: clamp(cfg.maxFiles, 1, 200000, DEFAULT_MAX_FILES),
+    maxFileBytes: clamp(cfg.maxFileBytes, 1, 64 * 1024 * 1024, DEFAULT_MAX_FILE_BYTES),
+    respectGitignore: cfg.respectGitignore !== false,
+    extraIgnoreDirs: ignore,
+  }
+}
 
 function clamp(value, min, max, fallback) {
   const n = Number(value)
@@ -71,6 +92,7 @@ function formatSymbol(result) {
  * @param {{ defineTool?: Function }} [deps] Test injection point.
  */
 export function apply(ctx, deps = {}) {
+  const config = readConfig(deps)
   const register = async () => {
     const defineTool = deps.defineTool ?? (await import('@deepseek-ai/dsh-tools')).defineTool
 
@@ -86,7 +108,14 @@ export function apply(ctx, deps = {}) {
       return path.resolve(base, arg || '.')
     }
 
-    const loadIndex = async (root, maxFiles) => {
+    const indexOptions = {
+      maxFiles: config.maxFiles,
+      maxFileBytes: config.maxFileBytes,
+      respectGitignore: config.respectGitignore,
+      ignoreDirs: [...DEFAULT_IGNORE_DIRS, ...config.extraIgnoreDirs],
+    }
+
+    const loadIndex = async (root) => {
       let stat = null
       try {
         stat = fs.statSync(root)
@@ -94,7 +123,7 @@ export function apply(ctx, deps = {}) {
         throw new Error('repo not found: ' + root)
       }
       if (!stat.isDirectory()) throw new Error('not a directory: ' + root)
-      return getIndex(root, { maxFiles })
+      return getIndex(root, indexOptions)
     }
 
     const tools = [
@@ -112,7 +141,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const maxFiles = clamp(args && args.max_files, 1, 2000, 120)
           if (args && (args.changed === true || args.since)) {
             const status = await changedFiles(root, { since: args.since })
@@ -138,7 +167,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const result = searchSymbols(index, (args && args.query) || '', {
             limit: clamp(args && args.limit, 1, 50, 20),
             kind: args && args.kind,
@@ -160,7 +189,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const result = await symbolBody(index, {
             symbol: args && args.symbol,
             file: args && args.file,
@@ -187,7 +216,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const result = await findImpact(index, (args && args.symbol) || '', { limit: clamp(args && args.limit, 1, 300, 80) })
           return formatImpact(result)
         },
@@ -212,7 +241,7 @@ export function apply(ctx, deps = {}) {
           } catch (error) {
             return 'repo_digest: ' + (error instanceof Error ? error.message : String(error))
           }
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const markdown = renderDigest(index, {
             depth: args && args.depth,
             maxFiles: clamp(args && args.max_files, 1, 2000, 150),
@@ -252,7 +281,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const graph = buildGraph(index.files)
           const summary = graphSummary(graph, index.files.length)
           const limit = clamp(args && args.limit, 1, 200, 40)
@@ -310,7 +339,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const graph = buildGraph(index.files)
           const summary = graphSummary(graph, index.files.length)
           const limit = clamp(args && args.limit, 1, 200, 20)
@@ -342,7 +371,7 @@ export function apply(ctx, deps = {}) {
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
         async execute(args, exec) {
           const root = await resolveRoot(exec, args && args.path)
-          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const index = await loadIndex(root)
           const graph = buildGraph(index.files)
           const notes = []
           let changed = []
