@@ -34,6 +34,12 @@ const search = await tool('repo_search').execute({ query: 'renderMap' }, exec)
 assert.ok(search.includes('renderMap'), 'search finds renderMap')
 assert.ok(/lib\/search\.js:\d+/.test(search), 'search reports file:line')
 
+const scoped = await tool('repo_search').execute({ query: 'renderMap', scope: './lib/' }, exec)
+assert.ok(scoped.includes('renderMap'), 'scope accepts "./dir/" form: ' + scoped)
+
+const scopedCase = await tool('repo_search').execute({ query: 'renderMap', scope: 'LIB', kind: 'Function' }, exec)
+assert.ok(scopedCase.includes('renderMap'), 'scope and kind are case-insensitive: ' + scopedCase)
+
 const body = await tool('repo_symbol').execute({ symbol: 'renderMap' }, exec)
 assert.ok(body.includes('lib/search.js:'), 'symbol reports its file and lines')
 assert.ok(/return out\.join/.test(body) || /const out = \[\]/.test(body), 'symbol body carries implementation lines')
@@ -75,6 +81,8 @@ const imports = await tool('repo_imports').execute({ limit: 10 }, exec)
 assert.ok(imports.includes('files,') && imports.includes('most imported files'), 'imports overview: ' + imports)
 
 const oneFile = await tool('repo_imports').execute({ file: 'index.js', depth: 2 }, exec)
+const oneFileWin = await tool('repo_imports').execute({ file: './lib\\body.js', depth: 1 }, exec)
+assert.ok(oneFileWin.includes('imports of lib/body.js'), 'imports normalizes ./ and backslashes: ' + oneFileWin)
 assert.ok(oneFile.includes('imports of index.js'), 'imports focuses on one file')
 assert.ok(oneFile.includes('importers of index.js'), 'imports lists importers')
 
@@ -83,6 +91,15 @@ assert.ok(arch.includes('cycles (') && arch.includes('orphans ('), 'arch section
 
 const tests = await tool('repo_tests').execute({ files: 'lib/search.js', limit: 10 }, exec)
 assert.ok(tests.includes('impacted tests ('), 'tests section: ' + tests)
+
+const testsNorm = await tool('repo_tests').execute({ files: './lib/search.js, lib\\store.js', limit: 10 }, exec)
+assert.ok(testsNorm.includes('lib/search.js') && testsNorm.includes('lib/store.js'), 'tests normalizes file arguments: ' + testsNorm)
+
+const missing = await tool('repo_tests').execute({ files: 'nope.js', limit: 10 }, exec)
+assert.ok(missing.includes('not in the index (ignored): nope.js'), 'tests reports unknown files: ' + missing)
+
+const badPath = await tool('repo_map').execute({ path: path.join(root, 'index.js') }, exec)
+assert.ok(badPath.startsWith('repo_map: not a directory'), 'a file path is reported, not thrown: ' + badPath)
 
 console.log('verify ok: 8 tools registered; map/search/symbol/impact/imports/arch/tests/changed/digest(create+update+refuse+overwrite) executed')
 console.log(map.split('\n').slice(0, 8).join('\n'))

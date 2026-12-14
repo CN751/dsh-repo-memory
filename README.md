@@ -20,6 +20,8 @@ dsh plugin add github:CN751/dsh-repo-memory
 
 `repo_map` / `repo_search` / `repo_symbol` / `repo_impact` / `repo_imports` / `repo_arch` 只读文件、只写缓存目录；`repo_tests` 默认只读，传 `run: true` 才会执行项目自己的测试命令；`repo_digest` 只在调用时写一个仓库内的 Markdown 文件。八个工具都接受 `path`：仓库根目录，绝对路径或相对当前会话工作目录，省略时为当前工作目录。
 
+文件与目录参数不必和索引里的写法完全一致：`./lib/`、`lib\`、`lib`、`/lib` 等价，Windows 上大小写也不敏感，`file` 还接受唯一的后缀（如 `search.js`）。`kind` 过滤器同样忽略大小写。参数指向不存在的路径或不是目录时，工具返回 `repo_xxx: <原因>` 文本而不是抛异常。
+
 ### repo_map：先看目录里有什么
 
 ```
@@ -110,19 +112,20 @@ $DSH_HOME/cache/repo-index/<sha1(仓库绝对路径) 前 16 位>.json
 - 单次索引最多 **20,000 个文件**，超出后确定性截断。
 - 单个文件默认上限 **512KB**，超过的文件会跳过、不解析符号。
 - 只处理源码扩展名（`.js` `.ts` `.py` `.go` `.rs` `.java` `.kt` `.cs` `.c` `.cpp` `.rb` `.php` `.swift` `.scala` `.lua` `.sh` `.sql` `.vue` `.svelte` 等），并跳过 `.git`、`node_modules`、`dist`、`build`、`.venv`、`__pycache__` 等目录。
-- 首次索引后按 `mtime + size` 复用未改动文件的解析结果，只有变化的文件会重新解析（符号与导入一起复用）。
+- 首次索引后按 `mtime + size` 复用未改动文件的解析结果，只有变化的文件会重新解析（符号与导入一起复用）；读取失败（被占用/权限）的文件不会缓存成空记录，下次会自动重试。
 - `repo_tests` 的测试选择依赖导入图，因此只对「静态导入关系」有效：运行时注入、反射、字符串路径加载不会体现。
 
 ## 已知限制
 
 - **正则/逐行提取，精度有限**：多行签名、宏生成的代码、装饰器包裹、模板字符串里的代码可能漏掉；同名重载只按名字合并。`kind` 是启发式判断，不保证与编译器一致。
 - **不支持动态语言反射**：Python `getattr`、JS 字符串 `import`、Ruby `send`、依赖注入等运行时才确定的引用无法追踪。`repo_impact` 是文本级引用搜索，注释和字符串里的同名文字也会被算作引用，且不区分作用域，不能替代类型检查或重构工具。
-- **函数体边界是启发式**：`repo_symbol` 靠花括号配平或缩进推断结束行；一行多个声明、宏、生成代码或缩进风格特殊的文件可能提前/延后结束，可用 `context` 与 `max_lines` 控制读取范围，必要时仍应读完整文件。
+- **函数体边界是启发式**：`repo_symbol` 靠花括号配平或缩进推断结束行，会跳过字符串、注释与 `/…/` 正则字面量；一行多个声明、宏、生成代码或缩进风格特殊的文件仍可能提前/延后结束，可用 `context` 与 `max_lines` 控制读取范围，必要时仍应读完整文件。
 - 索引只扫描源码文本，不执行代码；非 UTF-8 源文件可能因解码产生偏差。
-- **导入解析是正则启发式**：只读行级 `import`/`require`/`use`/`from` 语句，支持相对路径与 `@/` `~/` 别名，不读 `tsconfig` 的 `paths`、webpack/vite 别名配置，也不跟踪动态拼出的路径；循环检测与影响面因此只覆盖静态可达的边。
+- **导入解析是启发式**：注释与字符串里的伪 `require` 不算边，被格式化工具换行的 `import { … } from` 会合并解析，`/…/` 正则字面量不参与；支持相对路径与 `@/` `~/` 别名，但不读 `tsconfig` 的 `paths`、webpack/vite 别名配置，也不跟踪动态拼出的路径；循环检测与影响面因此只覆盖静态可达的边。
+- **标识符限 ASCII**：符号名按 `[A-Za-z_$][A-Za-z0-9_$]*` 匹配，纯中文/日文等非 ASCII 标识符不会被索引，带重音的名字（如 `caféX`）会被截断；以非英文命名为主的仓库目前不适合依赖符号搜索。
 - 二进制文件与超大文件被跳过；每个文件最多 500 个符号，签名截断到 200 字符；单次 `repo_symbol` 最多返回 400 行。
 - 在 git 仓库里文件清单来自 `git ls-files`，因此嵌套 `.gitignore`、`.git/info/exclude` 与全局 gitignore 都按 git 的规则生效；非 git 目录退化为读取仓库根的 `.gitignore` 与 `.dshignore`（支持常见模式，但不读嵌套或全局忽略文件）。
 
 ## 读写边界
 
-`repo_map`、`repo_search`、`repo_symbol`、`repo_impact`、`repo_imports`、`repo_arch` 只读文件、只写缓存目录；`repo_tests` 默认只读，只有传 `run: true` 时才以子进程执行项目自己的测试命令（这是唯一会运行代码的路径）；`repo_digest` 仅在调用时写一个仓库内的 Markdown 文件（默认 `AGENTS.md`），不会改动源码或其他文件。索引构建失败会作为工具错误返回，缓存损坏或版本不符时会自动重建。
+`repo_map`、`repo_search`、`repo_symbol`、`repo_impact`、`repo_imports`、`repo_arch` 只读文件、只写缓存目录；`repo_tests` 默认只读，只有传 `run: true` 时才以子进程执行项目自己的测试命令（这是唯一会运行代码的路径）；`repo_digest` 仅在调用时写一个仓库内的 Markdown 文件（默认 `AGENTS.md`），不会改动源码或其他文件。索引构建失败会以 `repo_xxx: <原因>` 文本返回，缓存损坏或版本不符时会自动重建。

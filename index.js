@@ -16,6 +16,7 @@ import { search as searchSymbols, impact as findImpact, renderMap, renderChanged
 import { buildGraph, findCycles } from './lib/imports.js'
 import { graphSummary, topFanIn, findOrphans, layerViolations, parseLayers, renderImports, renderArch, isTestFile } from './lib/arch.js'
 import { impactedTests, detectTestCommand, runTests, renderTests } from './lib/tests.js'
+import { findRel, normalizeRel, relAlternatives } from './lib/rel.js'
 
 export const inject = ['tools', 'workingDirectory']
 
@@ -166,7 +167,13 @@ export function apply(ctx, deps = {}) {
             context: clamp(args && args.context, 0, 10, 3),
             maxLines: clamp(args && args.max_lines, 1, 400, 120),
           })
-          return formatSymbol(result)
+          const text = formatSymbol(result)
+          const wanted = normalizeRel(args && args.file)
+          const alternatives = wanted ? relAlternatives(index.files.map((f) => f.rel), wanted) : []
+          if (alternatives.length < 2) return text
+          // A bare basename can match several files; say which one was read.
+          return text + '\nfile matched ' + alternatives.length + ' paths: ' + alternatives.slice(0, 6).join(', ')
+            + (alternatives.length > 6 ? ', ...' : '') + ' (pass the full path to choose)'
         },
       }),
       defineTool({
@@ -250,7 +257,7 @@ export function apply(ctx, deps = {}) {
           const summary = graphSummary(graph, index.files.length)
           const limit = clamp(args && args.limit, 1, 200, 40)
           const cycles = findCycles(graph.edges, { limit: 5 })
-          const raw = String((args && args.file) || '').replace(/^[./\\]+/, '')
+          const raw = normalizeRel(args && args.file)
           if (!raw) {
             const lines = [root]
             lines.push(`${summary.files} files, ${summary.edgeCount} internal imports, ${summary.external} external, ${summary.unresolved} unresolved`)
@@ -265,7 +272,7 @@ export function apply(ctx, deps = {}) {
             for (const c of cycles) lines.push('  - ' + c.join(' -> ') + ' -> ' + c[0])
             return lines.join('\n')
           }
-          const rel = index.files.find((f) => f.rel === raw) ? raw : index.files.find((f) => f.rel.endsWith('/' + raw))?.rel
+          const rel = findRel(index.files.map((f) => f.rel), raw)
           if (!rel) return 'repo_imports: ' + raw + ' is not in the index. Try repo_map to find the exact path.'
           const depth = clamp(args && args.depth, 1, 4, 1)
           const imports = (graph.edges.get(rel) || []).map((target) => ({ target }))
@@ -341,7 +348,14 @@ export function apply(ctx, deps = {}) {
           let changed = []
           const explicit = String((args && args.files) || '').split(',').map((s) => s.trim()).filter(Boolean)
           if (explicit.length) {
-            changed = explicit
+            const rels = index.files.map((f) => f.rel)
+            const missing = []
+            for (const item of explicit) {
+              const matched = findRel(rels, item)
+              if (matched) changed.push(matched)
+              else missing.push(normalizeRel(item))
+            }
+            if (missing.length) notes.push('not in the index (ignored): ' + missing.join(', '))
           } else if (!args || args.changed !== false) {
             const status = await changedFiles(root)
             if (!status.ok) notes.push('git: ' + (status.error || 'not a repository') + ' (pass files:[...] to select explicitly)')
@@ -365,7 +379,20 @@ export function apply(ctx, deps = {}) {
       }),
     ]
 
-    for (const tool of tools) ctx.tools.register(tool)
+    // Tool errors become text instead of exceptions: a wrong path or a bad
+    // argument should read as a message the model can act on, not as a crash.
+    const guard = (tool) => ({
+      ...tool,
+      async execute(args, exec) {
+        try {
+          return await tool.execute(args, exec)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          return tool.name + ': ' + message
+        }
+      },
+    })
+    for (const tool of tools) ctx.tools.register(guard(tool))
   }
   return register().catch((error) => {
     ctx.logger?.debug?.('[repo-memory] tool registration skipped: ' + (error instanceof Error ? error.message : String(error)))
