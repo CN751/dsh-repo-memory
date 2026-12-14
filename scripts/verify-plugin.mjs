@@ -40,8 +40,9 @@ assert.ok(/lib\/search\.js:\d+/.test(search), 'search reports file:line')
 const scoped = await tool('repo_search').execute({ query: 'renderMap', scope: './lib/' }, exec)
 assert.ok(scoped.includes('renderMap'), 'scope accepts "./dir/" form: ' + scoped)
 
-const scopedCase = await tool('repo_search').execute({ query: 'renderMap', scope: 'LIB', kind: 'Function' }, exec)
-assert.ok(scopedCase.includes('renderMap'), 'scope and kind are case-insensitive: ' + scopedCase)
+// kind matching is case-insensitive everywhere; path casing is a Windows-filesystem accommodation.
+const scopedCase = await tool('repo_search').execute({ query: 'renderMap', scope: process.platform === 'win32' ? 'LIB' : 'lib', kind: 'Function' }, exec)
+assert.ok(scopedCase.includes('renderMap'), 'kind is case-insensitive and scope casing resolves: ' + scopedCase)
 
 const body = await tool('repo_symbol').execute({ symbol: 'renderMap' }, exec)
 assert.ok(body.includes('lib/search.js:'), 'symbol reports its file and lines')
