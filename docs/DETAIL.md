@@ -5,26 +5,35 @@
 ## 架构
 
 ```
-repo_map ─────┐
-repo_search ──┤
-repo_symbol ──┼─> lib/store.js ──> lib/walk.js      收集文件
-repo_impact ──┤        │           lib/symbols.js   提取符号
-repo_digest ──┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index）
-                       ├─> lib/search.js   纯函数：BM25 / impact / renderMap / renderChanged
-                       ├─> lib/git.js      git status / diff / ls-files
-                       ├─> lib/body.js     符号体定位
-                       └─> lib/digest.js   Markdown 摘要与标记合并
+repo_map ──────┐
+repo_search ───┤
+repo_symbol ───┤
+repo_impact ───┼─> lib/store.js ──> lib/walk.js      收集文件
+repo_imports ──┤        │           lib/symbols.js   提取符号
+repo_arch ─────┤        │           lib/imports.js   提取导入
+repo_tests ────┤        │
+repo_digest ───┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index）
+                        ├─> lib/search.js   纯函数：BM25 / impact / renderMap / renderChanged
+                        ├─> lib/git.js      git status / diff / ls-files
+                        ├─> lib/body.js     符号体定位
+                        ├─> lib/imports.js  导入提取 / 说明符解析 / 图与环（findCycles）
+                        ├─> lib/arch.js     循环 / 孤儿 / fan-in 排行 / 分层越界
+                        ├─> lib/tests.js    受影响测试、测试命令识别、失败解析、执行
+                        └─> lib/digest.js   Markdown 摘要与标记合并
 ```
 
 | 层 | 文件 | 职责 | 依赖 |
 | --- | --- | --- | --- |
-| 工具注册 | `index.js` | 定义五个工具、解析仓库根、格式化文本输出 | `@deepseek-ai/dsh-tools`、`node:fs`、`node:path` |
+| 工具注册 | `index.js` | 定义八个工具、解析仓库根、格式化文本输出 | `@deepseek-ai/dsh-tools`、`node:fs`、`node:path` |
 | 收集 | `lib/walk.js` | 遍历目录、过滤扩展名/忽略目录/二进制、稳定截断 | `node:fs` |
 | 提取 | `lib/symbols.js` | 按语言用正则提取顶层符号 | 无 |
-| 存储 | `lib/store.js` | 增量构建并读写 JSON 缓存 | `lib/walk.js`、`lib/symbols.js`、`node:crypto`、`node:os` |
+| 导入 | `lib/imports.js` | 逐行提取 import/require/use，解析说明符到仓库内文件，构图与找环 | `node:path` |
+| 存储 | `lib/store.js` | 增量构建并读写 JSON 缓存（符号 + 导入） | `lib/walk.js`、`lib/symbols.js`、`lib/imports.js`、`node:crypto`、`node:os` |
 | 检索 | `lib/search.js` | 对索引做 BM25 搜索、引用扫描、结构树与变更视图渲染 | `node:fs`、`node:path` |
 | 变更视图 | `lib/git.js` | 调用 git 取工作区状态、与 ref 的差异，以及工作区文件清单 | `node:child_process` |
 | 符号体 | `lib/body.js` | 定位符号定义并推断函数体结束行 | `node:fs`、`node:path`、`lib/search.js` |
+| 架构 | `lib/arch.js` | 循环/孤儿/fan-in/分层越界报告与渲染 | `lib/imports.js`、`node:path` |
+| 测试选择 | `lib/tests.js` | 反向图选测试、识别测试命令、解析失败输出、限时执行 | `lib/imports.js`、`lib/arch.js`、`node:child_process`、`node:fs` |
 | 摘要导出 | `lib/digest.js` | 生成 Markdown 布局与符号清单，校验输出路径，按标记合并 | `node:path` |
 
 `lib/search.js` 与 `lib/symbols.js` 是纯函数，`lib/store.js` 只依赖 `node:fs`，因此 `node:test` 不需要启动 DSH 运行时。
@@ -57,9 +66,9 @@ repo_digest ──┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index）
 `buildIndex(root, { maxFiles, maxFileBytes, force })`：
 
 1. `collectFiles` 得到当前文件清单（工具固定传 `maxFiles = 20000`）。
-2. 读取缓存；只有 `version === 2` 且 `files` 是数组时才算可用。
+2. 读取缓存；只有 `version === 3` 且 `files` 是数组时才算可用。
 3. 以 `rel` 为键建立上一版映射。
-4. 用 16 路并发池处理文件：`rel`、`mtimeMs`、`size` 都与旧记录相同则直接复用 `symbols`；否则按 UTF-8 重新读取并解析。
+4. 用 16 路并发池处理文件：`rel`、`mtimeMs`、`size` 都与旧记录相同且 `imports` 是数组时直接复用 `symbols` 与 `imports`；否则按 UTF-8 重新读取，同时提取符号与导入。
 5. 汇总 `stats`，用 `JSON.stringify` 写临时文件，再 `rename` 原子替换。
 
 `getIndex(root, opts)` 在同一进程内按 `root|maxFiles|force` 去重进行中的构建，避免并发工具调用重复遍历。
@@ -90,6 +99,38 @@ repo_digest ──┘        ├─> JSON 缓存（DSH_HOME/cache/repo-index）
 - 非 git 仓库返回 `ok:false`，工具输出 `repo_map changed: not a git repository: <path>`，不抛错。
 - 结果按相对路径排序并去重；符号注解来自现有索引，未收录的文件标 `[not indexed]`，在索引里已被删除的文件标 `[deleted]`。
 
+## 导入依赖图
+
+`extractImports(source, ext)` 逐行匹配：
+
+- JS/TS：`import x from './a'`、`export … from`、`import './side'`、`require('./a')`、`await import('./a')`；注释行（`//` `/*` `*`）跳过。
+- Python：`from .a import x` / `import a.b`；Go：`import (` 块内的字符串；Rust：`use crate::a` / `mod a`；其余语言兜底匹配 `require|include`。
+
+`resolveSpecifier(fromRel, spec, files, flavour)` 把说明符解析成仓库内相对路径：
+
+- 相对路径拼到 `dirname(fromRel)` 后依次尝试原样、`RESOLVE_EXT`（`.js .mjs .cjs .jsx .ts .tsx .mts .cts .json .py .go .rs`）与 `index.*` / `__init__.py` / `mod.rs` / `lib.rs`。
+- `@/x` 与 `~/x` 依次尝试仓库根的 `x` 和 `src/x`。
+- Python 相对导入按点号数量上跳目录；裸包名（`react`、`lodash/fp`）返回 `null`，计入 external。
+
+`buildGraph(files)` 返回 `{ edges, reverse, external, unresolved, internalCount }`：`edges` 是 `from → [to…]`，`reverse` 是 `to → [from…]`，同一对文件只记一次，自引用丢弃。`findCycles(graph)` 用 Tarjan 强连通分量找出长度 > 1 的环，按环长排序。
+
+## 架构守卫
+
+`repo_arch` 在 `buildGraph` 之上给出四段报告：
+
+- **cycles**：`findCycles` 的结果，每环一行 `a -> b -> a`。
+- **orphans**：没有任何 importer、且 `isEntryFile`/`isTestFile`/配置文件/文档/JSON 都判否的文件，帮助发现死模块。
+- **most imported**：`topFanIn` 按引用者数量降序（并列按路径升序）取前 `limit` 个。
+- **layer violations**：`parseLayers("src/ui>src/service>src/data")` 得到自上而下的顺序；若某文件导入了层序中**更靠上**的文件，即记为违规（下层不应依赖上层）。未传 `layers` 时跳过该段。
+
+## 测试影响选择
+
+`repo_tests` 三条路径：
+
+1. 输入：`files` 显式清单（逗号分隔）；否则 `changed`（默认 true）走 `changedFiles(root)` 取 git 工作区变更。
+2. `impactedTests(graph, changed, { known, maxDepth, limit })` 从变更文件反向 BFS（默认最远 6 层），命中 `isTestFile` 即收录，按深度升序、路径升序输出；直接改到的测试文件也在其中。
+3. `run: true` 时 `detectTestCommand(root)` 选命令（`scripts.test` 且不是占位文本 → `npm test`；`Cargo.toml` → `cargo test`；`go.mod` → `go test ./...`；存在 pytest 配置 → `python -m pytest -q`），`command` 可覆盖。`runTests` 用 `spawn(shell: true)` 执行，捕获 stdout+stderr 最多 200KiB，超时（默认 120s）后 kill；`parseFailures` 从输出中提取失败用例（node:test 的 `not ok N -` / `✖`、jest 的 `● name`、pytest 的 `FAILED id`、go 的 `--- FAIL:`）。
+
 ## AGENTS.md digest
 
 `repo_digest` 的调用链：`resolveOut` 校验输出路径（拒绝绝对路径、空路径与跳出仓库的 `..`）→ `renderDigest` 生成 Markdown → 目标不存在时用 `wrapDigest` 加标记后创建；目标已存在时按 `overwrite` 决定整文件替换，否则 `mergeDigest` 只替换 `<!-- repo-memory:begin -->` 与 `<!-- repo-memory:end -->` 之间的区块（没有标记则拒绝并提示）→ 需要时 `mkdir -p` 后写入。
@@ -110,7 +151,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "root": "/abs/path/to/repo",
   "builtAt": "2026-12-13T11:30:00.000Z",
   "stats": {
@@ -129,6 +170,7 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
       "size": 20480,
       "mtimeMs": 1765625400000,
       "lines": 640,
+      "imports": [{ "spec": "./walk.js", "kind": "static" }],
       "symbols": [
         { "name": "search", "kind": "function", "line": 42, "signature": "export function search(index, query, opts = {})" }
       ]
@@ -170,10 +212,15 @@ $DSH_HOME/cache/repo-index/<sha1(path.resolve(root)) 前 16 位>.json
 | `repo_symbol` 同名多处定义 | 按路径排序取第一个，其余位置列在 `other definitions`，可用 `file` 指定 |
 | `repo_symbol` 函数体边界判断偏差 | 花括号配平/缩进启发式，用 `context` 与 `max_lines` 控制，必要时读完整文件 |
 | 动态引用（`getattr`、字符串 `import`、`send`、反射） | 不会出现在 `impact` 结果中 |
+| 导入说明符用变量拼接 / tsconfig paths 别名 | 记为 unresolved，不出现在图与测试选择里 |
+| `repo_arch` 未传 `layers` | 跳过分层越界段，其余三段照常输出 |
+| `repo_tests` 在非 git 目录且未传 `files` | 变更清单为空，tools 提示后只列出 0 个受影响测试（`run:true` 仍会跑测试命令） |
+| `repo_tests` 的测试命令失败 / 超时 | 输出里给 exit code 与截断后的失败列表，超时标记 timed out，不抛工具错误 |
+| `repo_tests run:true` | 在仓库根执行项目自己的测试命令（子进程），这是唯一运行代码的路径 |
 
 ## 测试
 
-`test/walk.test.js`、`test/symbols.test.js`、`test/store.test.js`、`test/search.test.js` 覆盖收集、提取、缓存复用与检索排序；`test/git.test.js` 用临时仓库验证 status/diff/改名/非仓库；`test/git-list.test.js` 验证 `git ls-files` 清单与嵌套 `.gitignore`；`test/body.test.js` 覆盖花括号/缩进函数体、默认参数对象字面量、上下文、截断与同名消歧；`test/digest.test.js` 覆盖 Markdown 结构、截断、输出路径校验与标记合并。在插件目录内运行：
+`test/walk.test.js`、`test/symbols.test.js`、`test/store.test.js`、`test/search.test.js` 覆盖收集、提取、缓存复用与检索排序；`test/git.test.js` 用临时仓库验证 status/diff/改名/非仓库；`test/git-list.test.js` 验证 `git ls-files` 清单与嵌套 `.gitignore`；`test/body.test.js` 覆盖花括号/缩进函数体、默认参数对象字面量、上下文、截断与同名消歧；`test/digest.test.js` 覆盖 Markdown 结构、截断、输出路径校验与标记合并；`test/imports.test.js` 覆盖导入提取、说明符解析、图构建与找环；`test/arch.test.js` 覆盖入口/测试判定、fan-in 排行、孤儿、分层解析与渲染；`test/test-impact.test.js` 覆盖反向 BFS 选测试、失败输出解析与渲染。在插件目录内运行：
 
 ```
 node --test

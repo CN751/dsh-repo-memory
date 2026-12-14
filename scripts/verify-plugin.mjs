@@ -1,5 +1,5 @@
 /**
- * Smoke test with a fake Cordis context: registers the five tools and calls
+ * Smoke test with a fake Cordis context: registers the eight tools and calls
  * each one against this plugin directory.
  */
 import assert from 'node:assert/strict'
@@ -20,8 +20,8 @@ const ctx = {
 }
 
 await apply(ctx, { defineTool: (definition) => definition })
-assert.equal(registered.length, 5, 'five tools registered')
-assert.deepEqual(registered.map((t) => t.name).sort(), ['repo_digest', 'repo_impact', 'repo_map', 'repo_search', 'repo_symbol'])
+assert.equal(registered.length, 8, 'eight tools registered')
+assert.deepEqual(registered.map((t) => t.name).sort(), ['repo_arch', 'repo_digest', 'repo_impact', 'repo_imports', 'repo_map', 'repo_search', 'repo_symbol', 'repo_tests'])
 
 const exec = { agent: { id: 'verify' }, signal: undefined }
 const tool = (name) => registered.find((t) => t.name === name)
@@ -71,5 +71,18 @@ const replaced = await tool('repo_digest').execute({ out, overwrite: true }, exe
 assert.ok(replaced.startsWith('replaced '), 'overwrite replaces the file: ' + replaced)
 fs.rmSync(target, { force: true })
 
-console.log('verify ok: 5 tools registered; map/search/symbol/impact/changed/digest(create+update+refuse+overwrite) executed')
+const imports = await tool('repo_imports').execute({ limit: 10 }, exec)
+assert.ok(imports.includes('files,') && imports.includes('most imported files'), 'imports overview: ' + imports)
+
+const oneFile = await tool('repo_imports').execute({ file: 'index.js', depth: 2 }, exec)
+assert.ok(oneFile.includes('imports of index.js'), 'imports focuses on one file')
+assert.ok(oneFile.includes('importers of index.js'), 'imports lists importers')
+
+const arch = await tool('repo_arch').execute({ layers: 'index.js>lib', limit: 10 }, exec)
+assert.ok(arch.includes('cycles (') && arch.includes('orphans ('), 'arch sections: ' + arch)
+
+const tests = await tool('repo_tests').execute({ files: 'lib/search.js', limit: 10 }, exec)
+assert.ok(tests.includes('impacted tests ('), 'tests section: ' + tests)
+
+console.log('verify ok: 8 tools registered; map/search/symbol/impact/imports/arch/tests/changed/digest(create+update+refuse+overwrite) executed')
 console.log(map.split('\n').slice(0, 8).join('\n'))

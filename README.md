@@ -1,6 +1,6 @@
 # 代码库记忆
 
-`dsh-repo-memory` 为仓库建立一份本地符号索引，让 Agent 用几次查询了解目录、检索符号、追踪引用、查看 git 变更，而不是每一轮都重新 `grep` / `glob` 全仓翻找；需要时还能把索引导出成 `AGENTS.md` 摘要。
+`dsh-repo-memory` 为仓库建立一份本地索引，让 Agent 用几次查询了解目录、检索符号、追踪引用、梳理导入依赖、检查循环与分层越界、挑选受影响的测试、查看 git 变更，而不是每一轮都重新 `grep` / `glob` 全仓翻找；需要时还能把索引导出成 `AGENTS.md` 摘要。
 
 ## 解决什么问题
 
@@ -14,11 +14,11 @@
 dsh plugin add github:CN751/dsh-repo-memory
 ```
 
-也可以在 dsh-market 里搜索 `dsh-repo-memory` 一键安装。装好后不需要配置，下一轮会话里五个工具直接可用。
+也可以在 dsh-market 里搜索 `dsh-repo-memory` 一键安装。装好后不需要配置，下一轮会话里八个工具直接可用。
 
-## 五个工具
+## 八个工具
 
-前四个工具只读；`repo_digest` 只在你指定输出文件时写一次磁盘。五个工具都接受 `path`：仓库根目录，绝对路径或相对当前会话工作目录，省略时为当前工作目录。
+`repo_map` / `repo_search` / `repo_symbol` / `repo_impact` / `repo_imports` / `repo_arch` 只读文件、只写缓存目录；`repo_tests` 默认只读，传 `run: true` 才会执行项目自己的测试命令；`repo_digest` 只在调用时写一个仓库内的 Markdown 文件。八个工具都接受 `path`：仓库根目录，绝对路径或相对当前会话工作目录，省略时为当前工作目录。
 
 ### repo_map：先看目录里有什么
 
@@ -61,6 +61,32 @@ repo_impact { "symbol": "searchReport", "limit": 50 }
 
 先列出该标识符的定义位置，再列出每个引用它的文件与行号（附截断后的行文本），最后汇总引用文件数、扫描文件数。匹配按整词（token）进行，`searchReportV2` 不会被算作 `searchReport`。`limit` 是引用行上限，1–300，默认 80。
 
+### repo_imports：导入依赖图
+
+```
+repo_imports { "file": "lib/search.js", "depth": 2 }
+repo_imports { "limit": 15 }
+```
+
+索引阶段顺带解析每个文件里的 `import` / `require` / `from … import` / `use` 语句，相对路径解析到仓库内的真实文件（`./x` 自动补 `.js` `.ts` `.tsx` 等扩展名与 `index.*`，`@/` `~/` 先按仓库根、再按 `src/` 前缀尝试）。省略 `file` 时输出总览：文件数、内部边长、被引用最多的文件、循环依赖；指定 `file`（仓库相对路径）时输出该文件导入谁、谁导入它，以及 `depth` 层内的传递依赖（1–4）。外部包记在 external 里，解析不到的相对路径记在 unresolved 里，方便发现断链。
+
+### repo_arch：架构守卫
+
+```
+repo_arch { "layers": "src/ui>src/service>src/data", "limit": 20 }
+```
+
+一份报告列出四类问题：循环依赖（Tarjan 强连通分量）、孤儿文件（没有任何文件导入它，且不是入口/测试/配置）、被引用最多的文件排行、以及可选的**分层越界**——用 `layer1>layer2>layer3` 声明自上而下的依赖顺序，下层指回上层即判违规。适合在重构前快速确认「这个仓库的依赖形状对不对」。
+
+### repo_tests：改动会影响哪些测试
+
+```
+repo_tests { "changed": true }
+repo_tests { "files": "lib/search.js,lib/store.js", "run": true }
+```
+
+从改动文件出发，沿导入反向图向上 BFS，找出直接或间接依赖它们的测试文件（识别 `test/` `tests/` `__tests__/` `*.test.*` `*.spec.*` `test_*.py`）。`changed: true` 用 git 变更文件，`files` 可显式给清单（逗号分隔）；被直接改动到的测试文件本身也算受影响（depth 0）。传 `run: true` 时用项目的测试命令跑一遍（`package.json` 的 `scripts.test`、`go.mod`、`Cargo.toml` 或 pytest 配置自动识别，`command` 可覆盖），并解析失败输出：node:test / jest / pytest / go test 的失败用例都会列出来，`timeout_ms` 默认 120000。
+
 ### repo_digest：把索引写成 AGENTS.md
 
 ```
@@ -84,7 +110,8 @@ $DSH_HOME/cache/repo-index/<sha1(仓库绝对路径) 前 16 位>.json
 - 单次索引最多 **20,000 个文件**，超出后确定性截断。
 - 单个文件默认上限 **512KB**，超过的文件会跳过、不解析符号。
 - 只处理源码扩展名（`.js` `.ts` `.py` `.go` `.rs` `.java` `.kt` `.cs` `.c` `.cpp` `.rb` `.php` `.swift` `.scala` `.lua` `.sh` `.sql` `.vue` `.svelte` 等），并跳过 `.git`、`node_modules`、`dist`、`build`、`.venv`、`__pycache__` 等目录。
-- 首次索引后按 `mtime + size` 复用未改动文件的解析结果，只有变化的文件会重新解析。
+- 首次索引后按 `mtime + size` 复用未改动文件的解析结果，只有变化的文件会重新解析（符号与导入一起复用）。
+- `repo_tests` 的测试选择依赖导入图，因此只对「静态导入关系」有效：运行时注入、反射、字符串路径加载不会体现。
 
 ## 已知限制
 
@@ -92,9 +119,10 @@ $DSH_HOME/cache/repo-index/<sha1(仓库绝对路径) 前 16 位>.json
 - **不支持动态语言反射**：Python `getattr`、JS 字符串 `import`、Ruby `send`、依赖注入等运行时才确定的引用无法追踪。`repo_impact` 是文本级引用搜索，注释和字符串里的同名文字也会被算作引用，且不区分作用域，不能替代类型检查或重构工具。
 - **函数体边界是启发式**：`repo_symbol` 靠花括号配平或缩进推断结束行；一行多个声明、宏、生成代码或缩进风格特殊的文件可能提前/延后结束，可用 `context` 与 `max_lines` 控制读取范围，必要时仍应读完整文件。
 - 索引只扫描源码文本，不执行代码；非 UTF-8 源文件可能因解码产生偏差。
+- **导入解析是正则启发式**：只读行级 `import`/`require`/`use`/`from` 语句，支持相对路径与 `@/` `~/` 别名，不读 `tsconfig` 的 `paths`、webpack/vite 别名配置，也不跟踪动态拼出的路径；循环检测与影响面因此只覆盖静态可达的边。
 - 二进制文件与超大文件被跳过；每个文件最多 500 个符号，签名截断到 200 字符；单次 `repo_symbol` 最多返回 400 行。
 - 在 git 仓库里文件清单来自 `git ls-files`，因此嵌套 `.gitignore`、`.git/info/exclude` 与全局 gitignore 都按 git 的规则生效；非 git 目录退化为读取仓库根的 `.gitignore` 与 `.dshignore`（支持常见模式，但不读嵌套或全局忽略文件）。
 
 ## 读写边界
 
-`repo_map`、`repo_search`、`repo_symbol`、`repo_impact` 只读文件、只写缓存目录；`repo_digest` 仅在调用时写一个仓库内的 Markdown 文件（默认 `AGENTS.md`），不会改动源码或其他文件。索引构建失败会作为工具错误返回，缓存损坏或版本不符时会自动重建。
+`repo_map`、`repo_search`、`repo_symbol`、`repo_impact`、`repo_imports`、`repo_arch` 只读文件、只写缓存目录；`repo_tests` 默认只读，只有传 `run: true` 时才以子进程执行项目自己的测试命令（这是唯一会运行代码的路径）；`repo_digest` 仅在调用时写一个仓库内的 Markdown 文件（默认 `AGENTS.md`），不会改动源码或其他文件。索引构建失败会作为工具错误返回，缓存损坏或版本不符时会自动重建。

@@ -13,6 +13,9 @@ import { changedFiles } from './lib/git.js'
 import { renderDigest, resolveOut, wrapDigest, mergeDigest, DIGEST_BEGIN, DIGEST_END } from './lib/digest.js'
 import { symbolBody } from './lib/body.js'
 import { search as searchSymbols, impact as findImpact, renderMap, renderChanged } from './lib/search.js'
+import { buildGraph, findCycles } from './lib/imports.js'
+import { graphSummary, topFanIn, findOrphans, layerViolations, parseLayers, renderImports, renderArch, isTestFile } from './lib/arch.js'
+import { impactedTests, detectTestCommand, runTests, renderTests } from './lib/tests.js'
 
 export const inject = ['tools', 'workingDirectory']
 
@@ -228,6 +231,136 @@ export function apply(ctx, deps = {}) {
           fs.writeFileSync(target, output)
           const symbols = index.files.reduce((sum, file) => sum + file.symbols.length, 0)
           return mode + ' ' + rel + '  ' + Buffer.byteLength(output) + ' bytes  files ' + index.files.length + '  symbols ' + symbols
+        },
+      }),
+      defineTool({
+        name: 'repo_imports',
+        description: 'Show the import graph of a repository: who a file imports, who imports it, and transitive importers or cycles. Use it before moving or deleting a module, to see what depends on it. Pass file to focus on one file, or omit it for the graph overview.',
+        parameters: {
+          path: { type: 'string', description: 'Repository root, absolute or relative to the session working directory. Defaults to the working directory.' },
+          file: { type: 'string', description: 'Repository-relative file to inspect, e.g. src/app.ts. Omit for an overview of the whole graph.' },
+          depth: { type: 'number', description: 'Transitive importer depth, 1-4. Defaults to 1 (direct only).' },
+          limit: { type: 'number', description: 'Maximum rows per section, 1-200. Defaults to 40.' },
+        },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute(args, exec) {
+          const root = await resolveRoot(exec, args && args.path)
+          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const graph = buildGraph(index.files)
+          const summary = graphSummary(graph, index.files.length)
+          const limit = clamp(args && args.limit, 1, 200, 40)
+          const cycles = findCycles(graph.edges, { limit: 5 })
+          const raw = String((args && args.file) || '').replace(/^[./\\]+/, '')
+          if (!raw) {
+            const lines = [root]
+            lines.push(`${summary.files} files, ${summary.edgeCount} internal imports, ${summary.external} external, ${summary.unresolved} unresolved`)
+            lines.push('')
+            lines.push('most imported files')
+            const fanIn = topFanIn(graph, limit)
+            if (!fanIn.length) lines.push('  none')
+            for (const r of fanIn) lines.push(`  ${String(r.count).padStart(4)}  ${r.rel}`)
+            lines.push('')
+            lines.push(`cycles (${cycles.length})`)
+            if (!cycles.length) lines.push('  none')
+            for (const c of cycles) lines.push('  - ' + c.join(' -> ') + ' -> ' + c[0])
+            return lines.join('\n')
+          }
+          const rel = index.files.find((f) => f.rel === raw) ? raw : index.files.find((f) => f.rel.endsWith('/' + raw))?.rel
+          if (!rel) return 'repo_imports: ' + raw + ' is not in the index. Try repo_map to find the exact path.'
+          const depth = clamp(args && args.depth, 1, 4, 1)
+          const imports = (graph.edges.get(rel) || []).map((target) => ({ target }))
+          for (const e of graph.external) if (e.from === rel) imports.push({ spec: e.spec })
+          for (const e of graph.unresolved) if (e.from === rel) imports.push({ spec: e.spec + ' (unresolved)' })
+          const importers = (graph.reverse.get(rel) || []).slice(0, limit)
+          const trace = []
+          if (depth > 1) {
+            const seen = new Set([rel])
+            let frontier = [rel]
+            for (let d = 1; d <= depth && frontier.length && trace.length < limit; d++) {
+              const next = []
+              for (const cur of frontier) {
+                for (const parent of graph.reverse.get(cur) || []) {
+                  if (seen.has(parent)) continue
+                  seen.add(parent)
+                  trace.push({ rel: parent, depth: d })
+                  next.push(parent)
+                }
+              }
+              frontier = next
+            }
+          }
+          return renderImports({ root, summary, file: rel, imports, importers, trace, cycles: cycles.filter((c) => c.includes(rel)), limit })
+        },
+      }),
+      defineTool({
+        name: 'repo_arch',
+        description: 'Audit the architecture of a repository from its import graph: import cycles, orphan modules, the most-imported files, and (with layers) imports that point back up a layer. Use it to review a change or to find dead or tangled modules.',
+        parameters: {
+          path: { type: 'string', description: 'Repository root, absolute or relative to the session working directory. Defaults to the working directory.' },
+          layers: { type: 'string', description: 'Optional layer order, top to bottom, e.g. "src/ui>src/service>src/data". An import that points back up the order is reported as a violation.' },
+          limit: { type: 'number', description: 'Maximum rows per section, 1-200. Defaults to 20.' },
+        },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute(args, exec) {
+          const root = await resolveRoot(exec, args && args.path)
+          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const graph = buildGraph(index.files)
+          const summary = graphSummary(graph, index.files.length)
+          const limit = clamp(args && args.limit, 1, 200, 20)
+          const layers = parseLayers(args && args.layers)
+          if (args && args.layers && !layers) return 'repo_arch: layers must list at least two directories in top-to-bottom order, e.g. "src/ui>src/service>src/data"'
+          return renderArch({
+            root,
+            summary,
+            cycles: findCycles(graph.edges, { limit }),
+            orphans: findOrphans(graph, index.files, { limit }),
+            fanIn: topFanIn(graph, limit),
+            violations: layers ? layerViolations(graph, layers, { limit }) : [],
+            layers,
+          })
+        },
+      }),
+      defineTool({
+        name: 'repo_tests',
+        description: 'Work out which tests a change can break: takes the git-changed files (or a file list), walks the reverse import graph to the test files that reach them, and can run the project test command and report failures. Use it after editing code, instead of guessing which tests to run.',
+        parameters: {
+          path: { type: 'string', description: 'Repository root, absolute or relative to the session working directory. Defaults to the working directory.' },
+          files: { type: 'string', description: 'Comma-separated repository-relative files to use instead of git changes.' },
+          changed: { type: 'boolean', description: 'Use git-changed files as the input. Defaults to true; set false to skip and only run the test command.' },
+          run: { type: 'boolean', description: 'Actually run the detected test command and report failures. Defaults to false (selection only).' },
+          command: { type: 'string', description: 'Test command to run instead of the detected one, e.g. "npx vitest run" or "python -m pytest -q".' },
+          timeout_ms: { type: 'number', description: 'Test run timeout in milliseconds, 1000-600000. Defaults to 120000.' },
+          limit: { type: 'number', description: 'Maximum impacted tests to list, 1-200. Defaults to 40.' },
+        },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute(args, exec) {
+          const root = await resolveRoot(exec, args && args.path)
+          const index = await loadIndex(root, MAX_SCAN_FILES)
+          const graph = buildGraph(index.files)
+          const notes = []
+          let changed = []
+          const explicit = String((args && args.files) || '').split(',').map((s) => s.trim()).filter(Boolean)
+          if (explicit.length) {
+            changed = explicit
+          } else if (!args || args.changed !== false) {
+            const status = await changedFiles(root)
+            if (!status.ok) notes.push('git: ' + (status.error || 'not a repository') + ' (pass files:[...] to select explicitly)')
+            changed = status.files.map((f) => f.rel)
+          }
+          changed = changed.slice(0, 200)
+          const known = new Set(index.files.map((f) => f.rel))
+          const tests = changed.length ? impactedTests(graph, changed, { known, limit: clamp(args && args.limit, 1, 200, 40) }) : []
+          const testFiles = index.files.filter((f) => isTestFile(f.rel)).length
+          notes.push(`${index.files.length} files indexed, ${testFiles} test files`)
+          const command = (args && args.command) || detectTestCommand(root)
+          if (!command) notes.push('no test command detected; pass command to run one')
+          let result = null
+          if (args && args.run === true && command && changed.length) {
+            result = await runTests(root, command, { timeoutMs: clamp(args && args.timeout_ms, 1000, 600000, 120000) })
+          } else if (args && args.run === true && !changed.length) {
+            notes.push('no changed files to justify a run; pass files:[...] to force selection')
+          }
+          return renderTests({ root, changed, tests, command, result, notes })
         },
       }),
     ]
